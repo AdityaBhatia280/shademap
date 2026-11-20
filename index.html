@@ -31,6 +31,8 @@
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-umbrella" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 0119 0c-1.4-1.3-3-1.3-4.7 0-1.5-1.3-3.3-1.3-4.8 0-1.5-1.3-3.3-1.3-4.8 0-1.6-1.3-3.3-1.3-4.7 0z" fill="currentColor"/><path d="M12 12v7a2 2 0 01-4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z" fill="currentColor"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5h10.5a4 4 0 00.4-8A6 6 0 006.4 9.2 4.7 4.7 0 007 18.5z" fill="currentColor"/></symbol>
+    <symbol id="i-cloud-sun" viewBox="0 0 24 24"><circle cx="8" cy="8" r="3.4" fill="currentColor" opacity=".7"/><path d="M8 1.8v1.6M2 8h1.6M3.7 3.7l1.1 1.1M12.3 3.7l-1.1 1.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".7"/><path d="M9 20h9a3.6 3.6 0 00.4-7.2 5.3 5.3 0 00-10-1.1A4.2 4.2 0 009 20z" fill="currentColor"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.6" fill="currentColor"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -48,7 +50,7 @@
         </a>
         <div class="product">
           <span class="product-name">ShadeClock</span>
-          <span class="product-live"><span class="live-dot"></span>Live sun &amp; UV</span>
+          <span class="product-live"><span class="live-dot"></span>Buildings · trees · clouds</span>
         </div>
       </div>
       <form class="search" id="searchForm" autocomplete="off" role="search">
@@ -88,17 +90,15 @@
         </div>
 
         <div class="block">
-          <h3>Live conditions</h3>
-          <div class="wx" id="wx">
-            <div class="wx-uv" id="wxUv"><span class="wx-uv-v">–</span><span class="wx-uv-k">UV</span></div>
-            <div class="wx-grid">
-              <div><span class="wx-k">Temp</span><span class="wx-v" id="wxTemp">–</span></div>
-              <div><span class="wx-k">Sky</span><span class="wx-v" id="wxSky">–</span></div>
-              <div><span class="wx-k">Sunrise</span><span class="wx-v" id="wxRise">–</span></div>
-              <div><span class="wx-k">Sunset</span><span class="wx-v" id="wxSet">–</span></div>
-            </div>
+          <h3>Sun &amp; sky <span class="h3-note">· your local time</span></h3>
+          <div class="sun-grid">
+            <div><span class="sg-k">Sunrise</span><span class="sg-v" id="sunRise">–</span></div>
+            <div><span class="sg-k">Sunset</span><span class="sg-v" id="sunSet">–</span></div>
+            <div><span class="sg-k">Daylight</span><span class="sg-v" id="sunLen">–</span></div>
+            <div><span class="sg-k">Sun position</span><span class="sg-v" id="sunPos">–</span></div>
+            <div><span class="sg-k">Cloud cover</span><span class="sg-v" id="sunCloud">–</span></div>
+            <div><span class="sg-k">Sky</span><span class="sg-v" id="sunSky">–</span></div>
           </div>
-          <p class="tip" id="tip"><svg><use href="#i-umbrella"/></svg><span>Loading live UV…</span></p>
         </div>
 
         <div class="block">
@@ -153,11 +153,17 @@
         <button data-b="map" class="on">Map</button>
         <button data-b="satellite">Satellite</button>
       </div>
+      <div class="pop-title">Shade from</div>
+      <label class="toggle"><input type="checkbox" data-layer="buildings" checked><span class="tg"></span><svg><use href="#i-building"/></svg>Buildings</label>
+      <label class="toggle"><input type="checkbox" data-layer="trees" checked><span class="tg"></span><svg><use href="#i-tree"/></svg>Trees &amp; woods</label>
+      <label class="toggle"><input type="checkbox" data-layer="clouds" checked><span class="tg"></span><svg><use href="#i-cloud"/></svg>Clouds <em>live</em></label>
       <div class="pop-title">Shadow strength</div>
       <input type="range" id="opacityRange" min="15" max="75" value="40" aria-label="Shadow strength">
       <div class="legend">
-        <span><i class="lg-shade"></i>Shade</span>
         <span><i class="lg-sun"></i>Sun</span>
+        <span><i class="lg-partly"></i>Partly sunny</span>
+        <span><i class="lg-shade"></i>Shade</span>
+        <span><i class="lg-cloud"></i>Cloud shade</span>
         <span><i class="lg-night"></i>Night</span>
       </div>
     </div>
@@ -172,11 +178,19 @@
     <button class="btn-ghost" id="bannerCancel">Cancel</button>
   </div>
 
+  <!-- Night banner -->
+  <div class="night-pill" id="nightPill" hidden>
+    <svg><use href="#i-moon"/></svg>
+    <span id="nightTxt">It's nighttime</span>
+    <button id="toSunrise">Jump to sunrise</button>
+  </div>
+
   <!-- Bottom timeline dock -->
   <div class="dock" id="dock">
     <div class="dock-left">
       <button class="play" id="playBtn" aria-label="Play shadow animation"><svg><use href="#i-play"/></svg></button>
       <div class="clock">
+        <div class="clock-top"><span class="live-chip" id="liveChip"><i></i>LIVE</span><span class="clock-label" id="clockLabel">Right now</span></div>
         <div class="clock-time" id="clockTime">--:--</div>
         <div class="clock-date">
           <button class="mini" id="prevDay" aria-label="Previous day"><svg><use href="#i-chev-l"/></svg></button>
@@ -212,7 +226,7 @@
         <div class="compass-txt" id="compassTxt">–</div>
       </div>
       <div class="dock-btns">
-        <button class="pill" id="nowBtn">Now</button>
+        <button class="pill" id="nowBtn">Live</button>
         <button class="pill ghost" id="speedBtn" title="Playback speed">1×</button>
       </div>
     </div>
@@ -227,14 +241,14 @@
       <p class="modal-lede">See when a tennis court, playground, or patio will fall into shade, so you can plan games, practices, and recess around the strongest sun.</p>
       <ol class="steps">
         <li><b>Pick a spot.</b> Tap the map, search a place, or choose from nearby courts and playgrounds.</li>
-        <li><b>Check the buildings.</b> Shadows come from real building heights in OpenStreetMap. Add any missing building or tree and set its height.</li>
-        <li><b>Drag the timeline.</b> Watch the shadows move through the day. The gold and blue strip shows exactly when your spot is in sun or shade.</li>
+        <li><b>See every kind of shade.</b> Shadows come from real building heights and wooded areas in OpenStreetMap, plus live cloud cover. Add any missing building or tree and set its height.</li>
+        <li><b>Drag the timeline.</b> Watch the shadows move through the day. The strip shows when your spot is in sun (gold), shade (blue) or under clouds (grey).</li>
       </ol>
       <div class="modal-note">
-        <b>Live data:</b> the sun position is calculated for the exact place and time. UV index, temperature and cloud cover are live from Open-Meteo. Map and building data © OpenStreetMap contributors via OpenFreeMap.
-        <br><b>Heads up:</b> trees and awnings usually aren't in map data, and some building heights are estimates. Shade lowers UV but doesn't block it completely, so keep up the sunscreen.
+        <b>Live:</b> the clock follows your device's time, and the sun's position is calculated for the exact place and minute. Clouds are live from Open-Meteo. Map, building and tree data © OpenStreetMap contributors via OpenFreeMap.
+        <br><b>Heads up:</b> single street trees and awnings usually aren't in map data, and some building and tree heights are estimates. Shade helps a lot, but keep up the sunscreen too.
       </div>
-      <button class="btn-gold wide" id="helpGo">Start exploring</button>
+      <button class="btn-gold wide" id="helpGo">Use my location &amp; start</button>
     </div>
   </div>
 
