@@ -50,7 +50,7 @@
         </a>
         <div class="product">
           <span class="product-name">ShadeClock</span>
-          <span class="product-live"><span class="live-dot"></span>Buildings · trees · clouds</span>
+          <div class="mode-seg" role="group" aria-label="Performance mode"><button data-q="simple" class="on" title="Fastest: shadows around your spot">Simple</button><button data-q="advanced" title="Shadows across the whole map">Advanced</button></div>
         </div>
       </div>
       <form class="search" id="searchForm" autocomplete="off" role="search">
@@ -116,18 +116,6 @@
           <ul class="nearby" id="nearbyList"><li class="empty">Search the area to find places, with today's shade score for each.</li></ul>
         </div>
 
-        <div class="block">
-          <div class="block-head">
-            <h3>Add what the map is missing</h3>
-          </div>
-          <p class="muted small">Missing a building, wall, or tree? Draw it and set its height. It will cast a shadow too.</p>
-          <div class="add-row">
-            <button class="btn" data-mode="building"><svg><use href="#i-building"/></svg>Add building</button>
-            <button class="btn" data-mode="tree"><svg><use href="#i-tree"/></svg>Add tree</button>
-          </div>
-          <ul class="obstacles" id="obstacleList"></ul>
-        </div>
-
         <footer class="panel-foot">
           <img src="assets/lumin-icon.png" alt="">
           <p><strong>Project Lumin</strong>: making sun safety a lifelong habit for youth. Shade is your first line of defense. Pair it with SPF 30+, a hat and water.</p>
@@ -142,12 +130,15 @@
     <button class="rail-btn" id="btn3d" title="3D buildings" aria-label="Toggle 3D buildings"><svg><use href="#i-cube"/></svg></button>
     <button class="rail-btn" id="locateBtn" title="Use my location" aria-label="Use my location"><svg><use href="#i-locate"/></svg></button>
     <span class="rail-sep"></span>
-    <button class="rail-btn" data-mode="building" title="Add a building" aria-label="Add a building"><svg><use href="#i-building"/></svg></button>
-    <button class="rail-btn" data-mode="tree" title="Add a tree" aria-label="Add a tree"><svg><use href="#i-tree"/></svg></button>
-    <span class="rail-sep"></span>
     <button class="rail-btn" id="helpBtn" title="How it works" aria-label="How it works"><svg><use href="#i-help"/></svg></button>
 
     <div class="pop" id="layersPop" hidden>
+      <div class="pop-title">Mode</div>
+      <div class="seg mode-seg-pop">
+        <button data-q="simple" class="on">Simple</button>
+        <button data-q="advanced">Advanced</button>
+      </div>
+      <p class="pop-note">Simple is fastest: shadows only around your spot. Advanced draws shadows across the whole map.</p>
       <div class="pop-title">Base map</div>
       <div class="seg" id="basemapSeg">
         <button data-b="map" class="on">Map</button>
@@ -168,15 +159,6 @@
       </div>
     </div>
   </nav>
-
-  <!-- Drawing banner -->
-  <div class="banner" id="banner" hidden>
-    <div class="banner-txt" id="bannerTxt">Click to add corners</div>
-    <label class="banner-h">Height <input id="bannerHeight" type="number" min="1" max="400" value="12"> m</label>
-    <label class="banner-h" id="bannerRadiusWrap">Canopy <input id="bannerRadius" type="number" min="1" max="30" value="5"> m</label>
-    <button class="btn-gold" id="bannerDone">Finish</button>
-    <button class="btn-ghost" id="bannerCancel">Cancel</button>
-  </div>
 
   <!-- Night banner -->
   <div class="night-pill" id="nightPill" hidden>
@@ -241,12 +223,12 @@
       <p class="modal-lede">See when a tennis court, playground, or patio will fall into shade, so you can plan games, practices, and recess around the strongest sun.</p>
       <ol class="steps">
         <li><b>Pick a spot.</b> Tap the map, search a place, or choose from nearby courts and playgrounds.</li>
-        <li><b>See every kind of shade.</b> Shadows come from real building heights and wooded areas in OpenStreetMap, plus live cloud cover. Add any missing building or tree and set its height.</li>
+        <li><b>See every kind of shade.</b> Shadows come from real building heights in OpenStreetMap, real tree canopy measured from satellite imagery, and live cloud cover.</li>
         <li><b>Drag the timeline.</b> Watch the shadows move through the day. The strip shows when your spot is in sun (gold), shade (blue) or under clouds (grey).</li>
       </ol>
       <div class="modal-note">
-        <b>Live:</b> the clock follows your device's time, and the sun's position is calculated for the exact place and minute. Clouds are live from Open-Meteo. Map, building and tree data © OpenStreetMap contributors via OpenFreeMap.
-        <br><b>Heads up:</b> single street trees and awnings usually aren't in map data, and some building and tree heights are estimates. Shade helps a lot, but keep up the sunscreen too.
+        <b>Live:</b> the clock follows your device's time, and the sun's position is calculated for the exact place and minute. Clouds are live from Open-Meteo. Map and building data © OpenStreetMap contributors via OpenFreeMap. Tree canopy heights in Frisco, TX: Meta &amp; World Resources Institute global canopy height map (CC BY 4.0).
+        <br><b>Heads up:</b> detailed tree canopy is loaded for Frisco, TX. Elsewhere only mapped woods count. Awnings and shade sails aren't included, and some heights are estimates. Running slow? Switch to <b>Simple</b> mode. Shade helps a lot, but keep up the sunscreen too.
       </div>
       <button class="btn-gold wide" id="helpGo">Use my location &amp; start</button>
     </div>

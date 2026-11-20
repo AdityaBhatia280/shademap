@@ -1,7 +1,9 @@
 /* ShadeClock · Project Lumin
  * Real-time shade map with a per-spot shade timeline.
- * Shade sources: buildings and woods/tree cover (OpenStreetMap via OpenFreeMap
- * vector tiles), trees/buildings people add, and live clouds (Open-Meteo).
+ * Shade sources:
+ *   - buildings and wooded areas: OpenStreetMap via OpenFreeMap vector tiles
+ *   - individual tree canopy (Frisco, TX): Meta & WRI 1 m canopy-height map, pre-tiled in assets/canopy
+ *   - live clouds: Open-Meteo
  * Search: Nominatim. Nearby places: Overpass. Sun position is computed locally.
  * All times are the viewer's own device clock.
  */
@@ -13,27 +15,26 @@
 const CFG = {
   style: 'https://tiles.openfreemap.org/styles/positron',
   satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-  fallback: { lng: -73.98366, lat: 40.75365, zoom: 16.5, name: 'Bryant Park', sub: 'New York, NY' },
+  fallback: { lng: -96.81413, lat: 33.15583, zoom: 16.5, name: 'Frisco Commons', sub: 'Frisco, TX' },
   defaultHeight: 9,          // m, buildings with no height in OSM
-  woodHeight: 12,            // m, tree canopy top for wooded areas
+  woodHeight: 12,            // m, canopy top for wooded areas
   woodBase: 3,               // m, canopy bottom (you can stand under it)
+  canopyBase: 0.35,          // tree canopy starts at this fraction of tree height
   maxShadow: 1600,           // m, cap shadow length at very low sun
   minAlt: 1.5 * Math.PI / 180,
   stepMin: 5,                // profile resolution (minutes)
   candRadius: 1000,          // m, casters considered for a spot
+  simpleRadius: 300,         // m, shadows drawn around the spot in Simple mode
   cloudShade: 0.35,          // sunshine fraction below this = shaded by clouds
   cloudPartly: 0.75,         // below this = sun through clouds
   storeKey: 'shadeclock.v1',
 };
-// Shadow bitmap resolution. Shadows are soft, so they don't need full retina; while the
-// timeline animates we draw at half resolution (4× fewer pixels) and sharpen when it stops.
-const SHADOW_DPR_REST = Math.min(window.devicePixelRatio || 1, 1.25);
-const SHADOW_DPR_MOVING = 0.5;
-let shadowDpr = SHADOW_DPR_REST;
-const PAD = 0.2;             // pre-rendered margin around the view (fraction of width/height)
+const QUALITY = {
+  simple: { mapRatio: 1, dprRest: 0.75, dprMoving: 0.4, pad: 0.15, overlays: false, allow3D: false },
+  advanced: { mapRatio: Math.min(window.devicePixelRatio || 1, 2), dprRest: Math.min(window.devicePixelRatio || 1, 1.25), dprMoving: 0.5, pad: 0.2, overlays: true, allow3D: true },
+};
 const COLORS = { navy: '#16326d', gold: '#f4a730', goldSoft: '#f6cf8a', shade: '#7fa2f2', cloud: '#aeb9d2', shadowFill: '#0d2252' };
-// profile values
-const NIGHT = 0, SUN = 1, SHADE = 2, CLOUD = 3, PARTLY = 4;
+const NIGHT = 0, SUN = 1, SHADE = 2, CLOUD = 3, PARTLY = 4;   // profile values
 const isShadeV = (v) => v === SHADE || v === CLOUD;
 const TYPE = {
   tennis: { label: 'Tennis court', color: '#f4a730', letter: 'T' },
@@ -94,21 +95,20 @@ const state = {
   playing: false,
   speedIdx: 0,
   spot: null,                      // { lng, lat, name, sub }
-  spotCands: [],
+  spotCands: [],                   // polygon casters near the spot (ray tests)
+  nearDraw: [],                    // casters drawn in Simple mode
   indoor: false,
   profile: null,                   // Uint8Array per step (NIGHT/SUN/SHADE/CLOUD/PARTLY)
   dayAlt: null,                    // Float32Array sun altitude per step
-  dayClear: null,                  // Float32Array(24) sunshine fraction per hour (null = unknown)
-  casters: [],
+  dayClear: null, dayCover: null,  // hourly clouds for the timeline
+  casters: [],                     // OSM buildings + woods
   castersVersion: 0,
-  maxH: 0,
+  maxH: 40,
   castersDirty: true,
   layers: { buildings: true, trees: true, clouds: true },
-  obstacles: [],
+  quality: 'simple',
   nearby: [],
   nearbyFilter: 'all',
-  mode: null,                      // 'building' | 'tree'
-  draft: [],
   basemap: 'map',
   is3D: false,
   shadowOpacity: 0.4,
@@ -121,6 +121,7 @@ const store = {
   load() { try { return JSON.parse(localStorage.getItem(CFG.storeKey) || '{}'); } catch { return {}; } },
   save(patch) { try { localStorage.setItem(CFG.storeKey, JSON.stringify({ ...store.load(), ...patch })); } catch { /* private mode */ } },
 };
+const Q = () => QUALITY[state.quality];
 
 /* ======================================================================
  * Time helpers: everything is the device's local clock
@@ -183,6 +184,7 @@ const sunNow = () => { const p = refPoint(); return Sun.position(timeMs(), p.lat
  * ==================================================================== */
 const saved = store.load();
 if (saved.layers) Object.assign(state.layers, saved.layers);
+if (saved.quality === 'advanced') state.quality = 'advanced';
 const hashSpot = parseHash();
 const startView = hashSpot || saved.last || CFG.fallback;
 const map = new maplibregl.Map({
@@ -193,25 +195,32 @@ const map = new maplibregl.Map({
   maxPitch: 60,
   attributionControl: { compact: true },
   fadeDuration: 0,
-  pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+  pixelRatio: Q().mapRatio,
   refreshExpiredTiles: false,
+  renderWorldCopies: false,
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.addControl(new maplibregl.ScaleControl({ unit: USES_F ? 'imperial' : 'metric' }), 'bottom-right');
 
-let shadowCanvas, sctx, nightSky, cloudSky;
+let shadowCanvas, sctx, nightSky, cloudSky, buildingLayerId = null, firstSymbolId, mapReady = false;
 map.on('load', () => {
   const style = map.getStyle();
   state.vsrc = Object.keys(style.sources).find((k) => style.sources[k].type === 'vector') || 'openmaptiles';
-  const firstSymbol = (style.layers.find((l) => l.type === 'symbol') || {}).id;
+  firstSymbolId = (style.layers.find((l) => l.type === 'symbol') || {}).id;
 
   map.addSource('sc-sat', { type: 'raster', tiles: [CFG.satellite], tileSize: 256, maxzoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' });
-  map.addLayer({ id: 'sc-sat', type: 'raster', source: 'sc-sat', layout: { visibility: 'none' } }, firstSymbol);
+  map.addLayer({ id: 'sc-sat', type: 'raster', source: 'sc-sat', layout: { visibility: 'none' } }, firstSymbolId);
 
-  map.addLayer({
-    id: 'sc-buildings', type: 'fill', source: state.vsrc, 'source-layer': 'building', minzoom: 13,
-    paint: { 'fill-color': '#e3e7ef', 'fill-outline-color': '#c3cad8' },
-  }, firstSymbol);
+  // reuse the style's own building layer when it has one (one less layer to draw)
+  const own = style.layers.find((l) => l['source-layer'] === 'building' && l.type === 'fill');
+  if (own) {
+    buildingLayerId = own.id;
+    map.setPaintProperty(own.id, 'fill-color', '#e3e7ef');
+    map.setPaintProperty(own.id, 'fill-outline-color', '#c3cad8');
+  } else {
+    buildingLayerId = 'sc-buildings';
+    map.addLayer({ id: 'sc-buildings', type: 'fill', source: state.vsrc, 'source-layer': 'building', minzoom: 13, paint: { 'fill-color': '#e3e7ef', 'fill-outline-color': '#c3cad8' } }, firstSymbolId);
+  }
   map.addLayer({
     id: 'sc-3d', type: 'fill-extrusion', source: state.vsrc, 'source-layer': 'building', minzoom: 13,
     filter: ['!=', ['get', 'hide_3d'], true],
@@ -224,16 +233,7 @@ map.on('load', () => {
     },
   });
 
-  map.addSource('sc-obstacles', { type: 'geojson', data: emptyFC() });
-  map.addLayer({ id: 'sc-ob-fill', type: 'fill', source: 'sc-obstacles', paint: { 'fill-color': ['match', ['get', 'kind'], 'tree', '#5fae6e', '#f4a730'], 'fill-opacity': 0.75 } });
-  map.addLayer({ id: 'sc-ob-line', type: 'line', source: 'sc-obstacles', paint: { 'line-color': ['match', ['get', 'kind'], 'tree', '#2f7a45', '#16326d'], 'line-width': 1.6 } });
-
-  map.addSource('sc-draft', { type: 'geojson', data: emptyFC() });
-  map.addLayer({ id: 'sc-draft-fill', type: 'fill', source: 'sc-draft', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': '#f4a730', 'fill-opacity': 0.3 } });
-  map.addLayer({ id: 'sc-draft-line', type: 'line', source: 'sc-draft', paint: { 'line-color': '#16326d', 'line-width': 2, 'line-dasharray': [2, 1.5] } });
-  map.addLayer({ id: 'sc-draft-pt', type: 'circle', source: 'sc-draft', filter: ['==', '$type', 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#16326d', 'circle-stroke-width': 2 } });
-
-  map.addSource('sc-nearby', { type: 'geojson', data: emptyFC() });
+  map.addSource('sc-nearby', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
   map.addLayer({
     id: 'sc-nearby', type: 'circle', source: 'sc-nearby',
     paint: {
@@ -254,46 +254,194 @@ map.on('load', () => {
   nightSky = document.createElement('div');
   nightSky.className = 'night-sky';
   container.insertBefore(nightSky, cloudSky.nextSibling);
-  sctx = shadowCanvas.getContext('2d');
+  // CPU-rasterized canvas: our shapes are simple and redrawn rarely; GPU canvas pays a big per-fill cost
+  sctx = shadowCanvas.getContext('2d', { willReadFrequently: true });
   resizeShadowCanvas();
 
   map.on('move', onMapMove);
-  map.on('moveend', () => { scheduleRender(); zoomHint(); });
+  map.on('moveend', () => { scheduleRender(); zoomHint(); if (state.quality === 'advanced') Canopy.ensureView(); });
   map.on('resize', () => { resizeShadowCanvas(); scheduleRender(); });
   map.on('sourcedata', (e) => { if (e.sourceId === state.vsrc && e.tile) state.castersDirty = true; });
   map.on('idle', () => { if (state.castersDirty) whenIdle(refreshCasters); });
 
   map.on('click', onMapClick);
-  map.on('dblclick', (e) => { if (state.mode === 'building') { e.preventDefault(); finishDraw(); } });
   map.on('mouseenter', 'sc-nearby', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'sc-nearby', () => { map.getCanvas().style.cursor = ''; });
-  map.on('mouseenter', 'sc-ob-fill', () => { if (!state.mode) map.getCanvas().style.cursor = 'pointer'; });
-  map.on('mouseleave', 'sc-ob-fill', () => { map.getCanvas().style.cursor = ''; });
 
-  syncObstacleSource();
+  mapReady = true;
+  Canopy.addMapLayer();
   if (saved.basemap) setBasemap(saved.basemap);
+  applyQuality();
   updateTime();
 });
 
-const emptyFC = () => ({ type: 'FeatureCollection', features: [] });
 const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 600 }) : setTimeout(fn, 60));
 
 /* ======================================================================
- * Shade casters: buildings + woods (from map tiles) + user additions
+ * Tree canopy (Frisco): Meta & WRI canopy height, pre-tiled as z15 PNGs
+ * alpha channel = tree height × 6 (metres). ~4 m cells.
  * ==================================================================== */
-// Andrew's monotone chain over a flat [x0,y0,x1,y1,...] array → hull as flat array
-function convexHull(pts, count) {
-  const idx = Array.from({ length: count }, (_, i) => i);
-  idx.sort((a, b) => pts[a * 2] - pts[b * 2] || pts[a * 2 + 1] - pts[b * 2 + 1]);
-  const cross = (o, a, b) => (pts[a * 2] - pts[o * 2]) * (pts[b * 2 + 1] - pts[o * 2 + 1]) - (pts[a * 2 + 1] - pts[o * 2 + 1]) * (pts[b * 2] - pts[o * 2]);
-  const lower = [], upper = [];
-  for (const i of idx) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], i) <= 0) lower.pop(); lower.push(i); }
-  for (let k = idx.length - 1; k >= 0; k--) { const i = idx[k]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], i) <= 0) upper.pop(); upper.push(i); }
-  lower.pop(); upper.pop();
-  return lower.concat(upper);
-}
-const polyArea = (pts, order) => { let a = 0; for (let i = 0; i < order.length; i++) { const p = order[i], q = order[(i + 1) % order.length]; a += pts[p * 2] * pts[q * 2 + 1] - pts[q * 2] * pts[p * 2 + 1]; } return Math.abs(a) / 2; };
+const Canopy = {
+  Z: 15,
+  manifest: null,
+  have: new Set(),
+  tiles: new Map(),          // "x/y" → { h: Uint8Array(65536), casters } | Promise
+  casters: [],               // shadow casters from all loaded tiles
+  version: 0,
+  async init() {
+    try {
+      const r = await fetch('assets/canopy/manifest.json');
+      if (!r.ok) throw new Error(r.status);
+      this.manifest = await r.json();
+      this.have = new Set(this.manifest.tiles);
+    } catch { this.manifest = null; }
+  },
+  addMapLayer() {
+    if (!this.manifest || !mapReady || map.getSource('sc-canopy')) return;
+    const m = this.manifest, s = 2 ** m.z;
+    const [w, n] = unmerc(m.x0 / s, m.y0 / s), [e, so] = unmerc((m.x1 + 1) / s, (m.y1 + 1) / s);
+    map.addSource('sc-canopy', { type: 'raster', tiles: [location.href.split(/[?#]/)[0].replace(/[^/]*$/, '') + 'assets/canopy/{z}/{x}/{y}.png'], tileSize: 256, minzoom: m.z, maxzoom: m.z, bounds: [w, so, e, n], attribution: m.attribution });
+    map.addLayer({ id: 'sc-canopy', type: 'raster', source: 'sc-canopy', minzoom: 14, paint: { 'raster-opacity': 0.55, 'raster-resampling': 'nearest', 'raster-fade-duration': 0 }, layout: { visibility: state.layers.trees ? 'visible' : 'none' } }, firstSymbolId);
+  },
+  // height (m) of canopy at a mercator point; 0 if none / not loaded
+  heightAt(mx, my) {
+    const s = 2 ** this.Z, fx = mx * s, fy = my * s, tx = Math.floor(fx), ty = Math.floor(fy);
+    const t = this.tiles.get(`${tx}/${ty}`);
+    if (!t || !t.h) return 0;
+    return t.h[Math.floor((fy - ty) * 256) * 256 + Math.floor((fx - tx) * 256)] / 6;
+  },
+  load(key) {
+    if (this.tiles.has(key)) return this.tiles.get(key);
+    const p = (async () => {
+      let t = { h: null, casters: [] };
+      try {
+        const res = await fetch(`assets/canopy/${this.Z}/${key}.png`);
+        if (!res.ok) throw new Error(res.status);
+        const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+        const g = c.getContext('2d', { willReadFrequently: true });
+        g.drawImage(bmp, 0, 0);
+        const d = g.getImageData(0, 0, 256, 256).data;
+        const h = new Uint8Array(65536);
+        for (let i = 0; i < 65536; i++) h[i] = d[i * 4 + 3];
+        const [tx, ty] = key.split('/').map(Number);
+        t = { h, casters: this.toCasters(h, tx, ty) };
+      } catch { /* tile missing or unreadable (e.g. opened from file://) */ }
+      this.tiles.set(key, t);
+      return t;
+    })();
+    this.tiles.set(key, p);
+    return p;
+  },
+  // 8 m blocks → merged row runs → rectangle casters for drawing shadows
+  toCasters(h, tx, ty) {
+    const out = [], cell = 1 / (2 ** this.Z * 256);
+    const bh = new Float32Array(128 * 128);
+    for (let by = 0; by < 128; by++) for (let bx = 0; bx < 128; bx++) {
+      let cnt = 0, mx = 0;
+      for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+        const v = h[(by * 2 + dy) * 256 + bx * 2 + dx] / 6;
+        if (v > 0) { cnt++; if (v > mx) mx = v; }
+      }
+      bh[by * 128 + bx] = cnt >= 2 ? mx : 0;
+    }
+    const x0 = tx / 2 ** this.Z, y0 = ty / 2 ** this.Z;
+    let prev = new Map();                                  // runs in the previous row, to merge downwards
+    for (let by = 0; by < 128; by++) {
+      const cur = new Map();
+      let bx = 0;
+      while (bx < 128) {
+        const v = bh[by * 128 + bx];
+        if (!v) { bx++; continue; }
+        const bucket = Math.round(v / 4);
+        let ex = bx + 1, top = v;
+        while (ex < 128 && bh[by * 128 + ex] && Math.round(bh[by * 128 + ex] / 4) === bucket) { top = Math.max(top, bh[by * 128 + ex]); ex++; }
+        const key = `${bx},${ex},${bucket}`;
+        const above = prev.get(key);
+        const yb = y0 + (by + 1) * 2 * cell;
+        if (above) {
+          // same run directly above: stretch that rectangle down instead of adding a new one
+          above.r[5] = yb; above.r[7] = yb; above.bbox[3] = yb;
+          if (top > above.h) { above.h = top; above.minH = top * CFG.canopyBase; }
+          cur.set(key, above);
+        } else {
+          const c = rectCaster(x0 + bx * 2 * cell, y0 + by * 2 * cell, x0 + ex * 2 * cell, yb, top, top * CFG.canopyBase);
+          out.push(c);
+          cur.set(key, c);
+        }
+        bx = ex;
+      }
+      prev = cur;
+    }
+    return out;
+  },
+  tilesAround(lng, lat, radiusM) {
+    const m = this.manifest; if (!m) return [];
+    const s = 2 ** m.z, r = radiusM / mPerUnit(lat);
+    const x0 = Math.max(m.x0, Math.floor((mercX(lng) - r) * s)), x1 = Math.min(m.x1, Math.floor((mercX(lng) + r) * s));
+    const y0 = Math.max(m.y0, Math.floor((mercY(lat) - r) * s)), y1 = Math.min(m.y1, Math.floor((mercY(lat) + r) * s));
+    const keys = [];
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) if (this.have.has(`${x}/${y}`)) keys.push(`${x}/${y}`);
+    return keys;
+  },
+  async ensure(keys) {
+    const missing = keys.filter((k) => !this.tiles.has(k));
+    if (!missing.length) return false;
+    await Promise.all(missing.map((k) => this.load(k)));
+    const all = [];
+    for (const t of this.tiles.values()) if (t && t.casters) for (const c of t.casters) all.push(c);
+    this.casters = all;
+    this.version++;
+    return true;
+  },
+  async ensureSpot() {
+    if (!state.spot || !this.manifest) return;
+    if (await this.ensure(this.tilesAround(state.spot.lng, state.spot.lat, 900))) afterCastersChanged();
+  },
+  async ensureView() {
+    if (!this.manifest || map.getZoom() < 14.5) return;
+    const c = map.getCenter(), b = map.getBounds();
+    const r = haversine([c.lng, c.lat], [b.getEast(), b.getNorth()]);
+    if (await this.ensure(this.tilesAround(c.lng, c.lat, Math.min(r, 2500)))) afterCastersChanged();
+  },
+};
 
+// OSM "wood" polygons are redundant (and slow to draw) where the measured canopy grid exists
+function woodCovered(B) {
+  if (B.kind !== 'wood') return false;
+  if (B.covered === undefined) {
+    if (!Canopy.manifest) return false;
+    const m = Canopy.manifest, s = 2 ** m.z;
+    const cx = Math.floor((B.bbox[0] + B.bbox[2]) / 2 * s), cy = Math.floor((B.bbox[1] + B.bbox[3]) / 2 * s);
+    B.covered = cx >= m.x0 && cx <= m.x1 && cy >= m.y0 && cy <= m.y1;
+  }
+  return B.covered;
+}
+
+// does tree canopy block the sun for a point? (ray march through the height grid)
+function canopyBlocks(mx, my, lat, sun) {
+  if (!Canopy.manifest || !state.layers.trees) return false;
+  if (Canopy.heightAt(mx, my) > 0) return true;                 // standing under a tree
+  const tanA = Math.tan(Math.max(sun.alt, CFG.minAlt)), k = 1 / mPerUnit(lat);
+  const ux = Math.sin(sun.az) * k, uy = -Math.cos(sun.az) * k;
+  const maxD = Math.min(45 / tanA, 600);
+  for (let d = 2; d <= maxD; d += 2) {
+    const H = Canopy.heightAt(mx + ux * d, my + uy * d);
+    if (!H) continue;
+    const z = d * tanA;
+    if (z <= H && z >= H * CFG.canopyBase) return true;
+  }
+  return false;
+}
+
+/* ======================================================================
+ * Shade casters from map tiles: buildings + woods
+ * ==================================================================== */
+const RECT_HULL = [0, 1, 2, 3];
+const groupOf = (kind) => (kind === 'building' ? 'buildings' : 'trees');
+function rectCaster(x0, y0, x1, y1, h, minH) {
+  return { r: new Float64Array([x0, y0, x1, y0, x1, y1, x0, y1]), n: 4, bbox: [x0, y0, x1, y1], h, minH, kind: 'canopy', group: 'trees', convex: true, hull: RECT_HULL };
+}
 function ringToCaster(coords, h, minH, kind) {
   let n = coords.length;
   if (n > 1 && coords[0][0] === coords[n - 1][0] && coords[0][1] === coords[n - 1][1]) n--;
@@ -309,32 +457,45 @@ function ringToCaster(coords, h, minH, kind) {
     const j = (i + 1) % n;
     area += r[i * 2] * r[j * 2 + 1] - r[j * 2] * r[i * 2 + 1];
   }
-  if (area < 0) { // normalize orientation so a nonzero fill unions everything
-    for (let i = 0, k = n - 1; i < k; i++, k--) {
-      const ax = r[i * 2], ay = r[i * 2 + 1];
-      r[i * 2] = r[k * 2]; r[i * 2 + 1] = r[k * 2 + 1]; r[k * 2] = ax; r[k * 2 + 1] = ay;
-    }
-  }
-  const group = kind === 'building' || kind === 'my-building' ? 'buildings' : 'trees';
-  // nearly-convex footprints can draw their whole shadow as one hull polygon (much cheaper to fill)
-  const hullArea = polyArea(r, convexHull(r, n));
-  const convex = n <= 64 && hullArea > 0 && Math.abs(area) / 2 / hullArea > 0.88;
-  return { r, n, bbox: [minx, miny, maxx, maxy], h, minH: Math.min(minH, h), kind, group, convex };
+  return { r, n, area: Math.abs(area) / 2, bbox: [minx, miny, maxx, maxy], h, minH: Math.min(minH, h), kind, group: groupOf(kind), convex: undefined };
 }
 
+// Andrew's monotone chain over a flat [x0,y0,x1,y1,...] array → hull vertex indices
+function convexHull(pts, count) {
+  const idx = Array.from({ length: count }, (_, i) => i);
+  idx.sort((a, b) => pts[a * 2] - pts[b * 2] || pts[a * 2 + 1] - pts[b * 2 + 1]);
+  const cross = (o, a, b) => (pts[a * 2] - pts[o * 2]) * (pts[b * 2 + 1] - pts[o * 2 + 1]) - (pts[a * 2 + 1] - pts[o * 2 + 1]) * (pts[b * 2] - pts[o * 2]);
+  const lower = [], upper = [];
+  for (const i of idx) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], i) <= 0) lower.pop(); lower.push(i); }
+  for (let k = idx.length - 1; k >= 0; k--) { const i = idx[k]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], i) <= 0) upper.pop(); upper.push(i); }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+// nearly-convex footprints draw their whole shadow as one hull polygon (computed lazily, once)
+function isConvexish(B) {
+  if (B.convex !== undefined) return B.convex;
+  if (B.n > 64) return (B.convex = false);
+  const order = convexHull(B.r, B.n);
+  let a = 0;
+  for (let i = 0; i < order.length; i++) { const p = order[i], q = order[(i + 1) % order.length]; a += B.r[p * 2] * B.r[q * 2 + 1] - B.r[q * 2] * B.r[p * 2 + 1]; }
+  B.hull = order;                                    // positively oriented hull, computed once
+  return (B.convex = order.length >= 3 && a > 0 && B.area / (a / 2) > 0.88);
+}
+
+const casterCache = new Map();
 function refreshCasters() {
   state.castersDirty = false;
   if (!state.vsrc) return;
   const out = [];
   const seen = new Set();
-  let maxH = 0;
   const add = (ring, h, minH, kind) => {
-    // tiles overlap in their buffers: skip exact duplicates
-    const key = `${kind[0]}${ring.length}|${Math.round(ring[0][0] * 1e6)}|${Math.round(ring[0][1] * 1e6)}`;
+    // tiles overlap in their buffers: skip exact duplicates; reuse casters already built
+    const key = `${kind[0]}${ring.length}|${Math.round(ring[0][0] * 1e6)}|${Math.round(ring[0][1] * 1e6)}|${h}`;
     if (seen.has(key)) return;
     seen.add(key);
-    const c = ringToCaster(ring, h, minH, kind);
-    if (c) { out.push(c); if (h > maxH) maxH = h; }
+    let c = casterCache.get(key);
+    if (!c) { c = ringToCaster(ring, h, minH, kind); if (!c) return; casterCache.set(key, c); }
+    out.push(c);
   };
   const polysOf = (g) => (g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []);
 
@@ -349,21 +510,21 @@ function refreshCasters() {
   let woods = [];
   try { woods = map.querySourceFeatures(state.vsrc, { sourceLayer: 'landcover', filter: ['==', ['get', 'class'], 'wood'] }); } catch { woods = []; }
   for (const f of woods) for (const poly of polysOf(f.geometry)) add(poly[0], CFG.woodHeight, CFG.woodBase, 'wood');
+  if (casterCache.size > 60000) casterCache.clear();
 
-  for (const o of state.obstacles) {
-    const tree = o.kind === 'tree';
-    const c = ringToCaster(obstacleRing(o), o.h, tree ? o.h * 0.3 : 0, tree ? 'my-tree' : 'my-building');
-    if (c) { out.push(c); if (o.h > maxH) maxH = o.h; }
-  }
   state.casters = out;
-  state.castersVersion++;
+  let maxH = 40;
+  for (const c of out) if (c.h > maxH) maxH = c.h;
   state.maxH = maxH;
+  afterCastersChanged();
+}
+function afterCastersChanged() {
+  state.castersVersion++;
   computeProfile();
   renderSpotInfo();
   scoreNearby();
   scheduleRender();
 }
-const activeCasters = () => state.casters.filter((c) => state.layers[c.group]);
 
 let hinted = false;
 function zoomHint() {
@@ -375,16 +536,16 @@ function zoomHint() {
  * Shadow rendering
  * Shadows are drawn ONCE into an oversized canvas. While the map pans,
  * zooms or rotates we only move that bitmap with a CSS transform (GPU,
- * no redraw). A real redraw happens when the time changes, new map data
+ * no redraw). A redraw happens when the time changes, new map data
  * arrives, or the map stops moving.
+ * Simple mode only draws shadows within ~300 m of the selected spot.
  * ==================================================================== */
 const SH = { key: '', paths: [], roof: null, region: null, ox: 0, oy: 0, S: 1 };
 const RENDERED = { valid: false, ox: 0, oy: 0, A: null };
-let renderQueued = false, lastRender = 0, renderTimer = null;
+let renderQueued = false, lastRender = 0, renderTimer = null, shadowDpr = 1, shadowPad = 0.2;
 function scheduleRender() {
   if (renderQueued) return;
-  // while animating, cap shadow rebuilds at ~30 fps so the UI stays smooth
-  if (state.playing && performance.now() - lastRender < 33) return;
+  if (state.playing && performance.now() - lastRender < (state.quality === 'simple' ? 50 : 33)) return;
   renderQueued = true;
   requestAnimationFrame(() => { renderQueued = false; renderShadows(); });
 }
@@ -393,9 +554,9 @@ function resizeShadowCanvas() {
   if (!shadowCanvas) return;
   const c = map.getCanvas();
   const w = c.clientWidth, h = c.clientHeight;
-  const cw = Math.round(w * (1 + 2 * PAD)), ch = Math.round(h * (1 + 2 * PAD));
+  const cw = Math.round(w * (1 + 2 * shadowPad)), ch = Math.round(h * (1 + 2 * shadowPad));
   shadowCanvas.width = Math.round(cw * shadowDpr); shadowCanvas.height = Math.round(ch * shadowDpr);
-  Object.assign(shadowCanvas.style, { width: cw + 'px', height: ch + 'px', left: -Math.round(w * PAD) + 'px', top: -Math.round(h * PAD) + 'px' });
+  Object.assign(shadowCanvas.style, { width: cw + 'px', height: ch + 'px', left: -Math.round(w * shadowPad) + 'px', top: -Math.round(h * shadowPad) + 'px' });
   SH.key = '';
 }
 
@@ -419,16 +580,11 @@ function viewAffine(ox, oy) {
   return { a, b, c: c2, d, tx: p0.x + a * (ox - cx) + b * (oy - cy), ty: p0.y + c2 * (ox - cx) + d * (oy - cy) };
 }
 
-// Build shadow (and rooftop) paths.
-// 2D: `local = {ox, oy, S}` maps mercator → local meters (cached between frames).
-// 3D: `project(x, y, out, k)` writes screen coords into out[k], out[k+1].
+// Shadows are one solid color (see-through comes from the canvas element's opacity), so overlaps
+// don't need merging. Small batches keep every fill cheap; one giant overlapping path is very slow.
+const BATCH = 80;
 let scratchT = new Float64Array(1024), scratchB = new Float64Array(1024);
-// Shadows are one solid color (transparency comes from the canvas element), so overlaps
-// don't need to be merged. Splitting into small batches keeps every fill cheap for the
-// browser's rasterizer; one giant self-overlapping path is very slow to fill.
-let BATCH = 40;
-let hullBuf = new Float64Array(2048);
-function buildPaths(sun, lat, region, local, project, withBase) {
+function buildPaths(list, sun, lat, region, local, project, withBase) {
   const sv = shadowVector(sun, lat);
   const reach = Math.min(state.maxH * sv.L, CFG.maxShadow) * sv.k;
   const rx0 = region[0] - reach, ry0 = region[1] - reach, rx1 = region[2] + reach, ry1 = region[3] + reach;
@@ -437,7 +593,7 @@ function buildPaths(sun, lat, region, local, project, withBase) {
   let path = new Path2D(), inBatch = 0;
   const roof = new Path2D();
   const ox = local ? local.ox : 0, oy = local ? local.oy : 0, S = local ? local.S : 1;
-  for (const B of state.casters) {
+  for (const B of list) {
     if (!state.layers[B.group]) continue;
     const bb = B.bbox;
     if (bb[2] < rx0 || bb[0] > rx1 || bb[3] < ry0 || bb[1] > ry1) continue;
@@ -445,7 +601,6 @@ function buildPaths(sun, lat, region, local, project, withBase) {
     if (top <= bot) continue;
     const r = B.r, n = B.n;
     const tx = sv.x * top, ty = sv.y * top, bx = sv.x * bot, by = sv.y * bot;
-    // the building plus its shadow must touch the region
     if (Math.max(bb[2], bb[2] + tx) < region[0] || Math.min(bb[0], bb[0] + tx) > region[2] ||
         Math.max(bb[3], bb[3] + ty) < region[1] || Math.min(bb[1], bb[1] + ty) > region[3]) continue;
     if (scratchT.length < n * 2) { scratchT = new Float64Array(n * 4); scratchB = new Float64Array(n * 4); }
@@ -460,42 +615,45 @@ function buildPaths(sun, lat, region, local, project, withBase) {
         project(x + bx, y + by, B0, k);
       }
     }
-    if (B.convex && local) {
-      // whole shadow = hull(base ∪ top): a single simple polygon, no overdraw
-      if (hullBuf.length < n * 4) hullBuf = new Float64Array(n * 8);
-      hullBuf.set(T0.subarray(0, n * 2), 0); hullBuf.set(B0.subarray(0, n * 2), n * 2);
-      const order = convexHull(hullBuf, n * 2);
-      path.moveTo(hullBuf[order[0] * 2], hullBuf[order[0] * 2 + 1]);
-      for (let k = 1; k < order.length; k++) path.lineTo(hullBuf[order[k] * 2], hullBuf[order[k] * 2 + 1]);
-      path.closePath();
-      if (++inBatch >= BATCH) { paths.push(path); path = new Path2D(); inBatch = 0; }
-      if (B.minH === 0) {
-        roof.moveTo(B0[0], B0[1]);
-        for (let k = 2; k < n * 2; k += 2) roof.lineTo(B0[k], B0[k + 1]);
-        roof.closePath();
+    if (local && isConvexish(B)) {
+      // whole shadow = footprint hull swept along the shadow vector: one simple polygon.
+      // Walk the hull once; edges facing along the shadow come from the top copy, the rest from the base.
+      const H = B.hull, m = H.length, sdx = tx - bx, sdy = ty - by;
+      let first = true;
+      const pt = (idx, top) => {
+        const X = top ? T0[idx * 2] : B0[idx * 2], Y = top ? T0[idx * 2 + 1] : B0[idx * 2 + 1];
+        if (first) { path.moveTo(X, Y); first = false; } else path.lineTo(X, Y);
+      };
+      for (let i = 0; i < m; i++) {
+        const p = H[(i + m - 1) % m], c = H[i], nx = H[(i + 1) % m];
+        const prevTop = (r[c * 2] - r[p * 2]) * sdy - (r[c * 2 + 1] - r[p * 2 + 1]) * sdx < 0;
+        const nextTop = (r[nx * 2] - r[c * 2]) * sdy - (r[nx * 2 + 1] - r[c * 2 + 1]) * sdx < 0;
+        if (prevTop === nextTop) pt(c, prevTop);
+        else { pt(c, prevTop); pt(c, nextTop); }
       }
-      continue;
-    }
-    path.moveTo(T0[0], T0[1]);
-    for (let k = 2; k < n * 2; k += 2) path.lineTo(T0[k], T0[k + 1]);
-    path.closePath();
-    if (bot > 0 || withBase) {
-      path.moveTo(B0[0], B0[1]);
-      for (let k = 2; k < n * 2; k += 2) path.lineTo(B0[k], B0[k + 1]);
       path.closePath();
-    }
-    // sweeping only the walls facing away from the sun covers the whole shadow
-    const dx = tx - bx, dy = ty - by;
-    for (let i = 0; i < n; i++) {
-      const j = i + 1 === n ? 0 : i + 1, a = i * 2, b = j * 2;
-      if ((r[b] - r[a]) * dy - (r[b + 1] - r[a + 1]) * dx >= 0) continue;
-      path.moveTo(T0[a], T0[a + 1]); path.lineTo(T0[b], T0[b + 1]);
-      path.lineTo(B0[b], B0[b + 1]); path.lineTo(B0[a], B0[a + 1]);
+    } else {
+      path.moveTo(T0[0], T0[1]);
+      for (let k = 2; k < n * 2; k += 2) path.lineTo(T0[k], T0[k + 1]);
       path.closePath();
+      if (bot > 0 || withBase) {
+        path.moveTo(B0[0], B0[1]);
+        for (let k = 2; k < n * 2; k += 2) path.lineTo(B0[k], B0[k + 1]);
+        path.closePath();
+      }
+      // sweeping only the walls facing away from the sun covers the whole shadow
+      const dx = tx - bx, dy = ty - by;
+      for (let i = 0; i < n; i++) {
+        const j = i + 1 === n ? 0 : i + 1, a = i * 2, b = j * 2;
+        if ((r[b] - r[a]) * dy - (r[b + 1] - r[a + 1]) * dx >= 0) continue;
+        path.moveTo(T0[a], T0[a + 1]); path.lineTo(T0[b], T0[b + 1]);
+        path.lineTo(B0[b], B0[b + 1]); path.lineTo(B0[a], B0[a + 1]);
+        path.closePath();
+      }
     }
     if (++inBatch >= BATCH) { paths.push(path); path = new Path2D(); inBatch = 0; }
     // building rooftops are in the sun (tree canopy is not punched out)
-    if (B.minH === 0 && local) {
+    if (B.minH === 0 && B.kind === 'building' && local) {
       roof.moveTo(B0[0], B0[1]);
       for (let k = 2; k < n * 2; k += 2) roof.lineTo(B0[k], B0[k + 1]);
       roof.closePath();
@@ -505,53 +663,84 @@ function buildPaths(sun, lat, region, local, project, withBase) {
   return { paths, roof };
 }
 
+function drawList() {
+  if (state.quality === 'simple') return state.nearDraw;
+  const base = state.casters.filter((B) => !woodCovered(B));
+  return state.layers.trees && Canopy.casters.length ? base.concat(Canopy.casters) : base;
+}
+
 function renderShadows() {
   if (!sctx) return;
   lastRender = performance.now();
-  const wantDpr = state.playing || dragging ? SHADOW_DPR_MOVING : SHADOW_DPR_REST;
-  if (wantDpr !== shadowDpr) { shadowDpr = wantDpr; resizeShadowCanvas(); }
+  const q = Q();
+  const wantDpr = state.playing || dragging ? q.dprMoving : q.dprRest;
+  if (wantDpr !== shadowDpr || q.pad !== shadowPad) { shadowDpr = wantDpr; shadowPad = q.pad; resizeShadowCanvas(); }
   const ref = refPoint();
   const sun = Sun.position(timeMs(), ref.lat, ref.lng);
-  const cw = shadowCanvas.width, ch = shadowCanvas.height;
-  const padX = Math.round(map.getCanvas().clientWidth * PAD), padY = Math.round(map.getCanvas().clientHeight * PAD);
+  const padX = Math.round(map.getCanvas().clientWidth * shadowPad), padY = Math.round(map.getCanvas().clientHeight * shadowPad);
   sctx.setTransform(1, 0, 0, 1, 0, 0);
   sctx.globalCompositeOperation = 'source-over';
-  sctx.clearRect(0, 0, cw, ch);
+  sctx.clearRect(0, 0, shadowCanvas.width, shadowCanvas.height);
   shadowCanvas.style.transform = '';
   shadowCanvas.style.visibility = '';
   RENDERED.valid = false;
-  if (sun.alt <= 0 || map.getZoom() < 13 || !state.casters.length || (!state.layers.buildings && !state.layers.trees)) return;
+  const list = drawList();
+  if (sun.alt <= 0 || map.getZoom() < 13 || !list.length || (!state.layers.buildings && !state.layers.trees)) return;
+  if (state.quality === 'simple' && !state.spot) return;
   sctx.fillStyle = COLORS.shadowFill;
   const D = shadowDpr;
 
   if (map.getPitch() >= 0.5) {
-    // tilted 3D view: project every vertex (only redrawn when the map stops)
+    // tilted 3D view (Advanced only): project every vertex, redrawn when the map stops
     sctx.setTransform(D, 0, 0, D, D * padX, D * padY);
     const P = (x, y, out, k) => { const p = map.project(unmerc(x, y)); out[k] = p.x; out[k + 1] = p.y; };
-    for (const p of buildPaths(sun, ref.lat, viewMercBounds(), null, P, true).paths) sctx.fill(p);
+    for (const p of buildPaths(list, sun, ref.lat, viewMercBounds(), null, P, true).paths) sctx.fill(p);
     SH.key = '';
     return;
   }
 
   const v = viewMercBounds();
-  const key = `${Math.round(timeMs() / 15000)}|${state.castersVersion}|${state.layers.buildings}${state.layers.trees}|${ref.lat.toFixed(3)}`;
+  const key = `${Math.round(timeMs() / 15000)}|${state.castersVersion}|${Canopy.version}|${state.quality}|${state.layers.buildings}${state.layers.trees}|${ref.lat.toFixed(5)}${ref.lng.toFixed(5)}`;
   const inside = SH.region && v[0] >= SH.region[0] && v[1] >= SH.region[1] && v[2] <= SH.region[2] && v[3] <= SH.region[3];
   const tooBig = SH.region && (SH.region[2] - SH.region[0]) > (v[2] - v[0]) * 5;
   if (key !== SH.key || !inside || tooBig) {
-    const pad = state.playing || dragging ? PAD + 0.02 : PAD + 0.3;
+    const pad = state.playing || dragging ? shadowPad + 0.02 : shadowPad + 0.3;
     const w = v[2] - v[0], h = v[3] - v[1];
     const region = [v[0] - w * pad, v[1] - h * pad, v[2] + w * pad, v[3] + h * pad];
     const c = map.getCenter();
     const ox = mercX(c.lng), oy = mercY(c.lat), S = mPerUnit(c.lat);
-    const { paths, roof } = buildPaths(sun, ref.lat, region, { ox, oy, S }, null, false);
+    const { paths, roof } = buildPaths(list, sun, ref.lat, region, { ox, oy, S }, null, false);
     Object.assign(SH, { key, paths, roof, region, ox, oy, S });
   }
   const A = viewAffine(SH.ox, SH.oy), S = SH.S;
+  let ring = null;
+  if (state.quality === 'simple') {
+    // Simple mode: clip the shadows to the circle around the spot (a clip is nearly free)
+    const sp = map.project([state.spot.lng, state.spot.lat]);
+    ring = { x: sp.x, y: sp.y, r: CFG.simpleRadius * Math.hypot(A.a, A.c) / S };
+    sctx.save();
+    sctx.setTransform(D, 0, 0, D, D * padX, D * padY);
+    sctx.beginPath();
+    sctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2);
+    sctx.clip();
+  }
   sctx.setTransform(D * A.a / S, D * A.c / S, D * A.b / S, D * A.d / S, D * (A.tx + padX), D * (A.ty + padY));
   for (const p of SH.paths) sctx.fill(p);
   sctx.globalCompositeOperation = 'destination-out';
   sctx.fill(SH.roof);
   sctx.globalCompositeOperation = 'source-over';
+  if (ring) {
+    sctx.restore();
+    // thin dashed ring marks the area being analysed
+    sctx.setTransform(D, 0, 0, D, D * padX, D * padY);
+    sctx.strokeStyle = COLORS.shadowFill;
+    sctx.lineWidth = 1.5;
+    sctx.setLineDash([6, 6]);
+    sctx.beginPath();
+    sctx.arc(ring.x, ring.y, ring.r, 0, Math.PI * 2);
+    sctx.stroke();
+    sctx.setLineDash([]);
+  }
   Object.assign(RENDERED, { valid: true, ox: SH.ox, oy: SH.oy, A, padX, padY });
 }
 
@@ -567,12 +756,46 @@ function onMapMove() {
   const qx = RENDERED.padX + A.tx, qy = RENDERED.padY + A.ty;
   const e = N.tx + RENDERED.padX - (k11 * qx + k12 * qy), f = N.ty + RENDERED.padY - (k21 * qx + k22 * qy);
   shadowCanvas.style.transform = `matrix(${k11},${k21},${k12},${k22},${e},${f})`;
-  // panned past the pre-rendered margin or zoomed a lot: refresh (throttled)
-  const scale = Math.hypot(k11, k21);
-  if (Math.abs(e) > RENDERED.padX * 0.8 || Math.abs(f) > RENDERED.padY * 0.8 || scale > 1.8 || scale < 0.55) {
-    if (!renderTimer && performance.now() - lastRender > 250) renderTimer = setTimeout(() => { renderTimer = null; renderShadows(); }, 0);
+  // panned past the pre-rendered margin or zoomed a lot: refresh (throttled), Advanced only
+  if (state.quality === 'advanced') {
+    const scale = Math.hypot(k11, k21);
+    if (Math.abs(e) > RENDERED.padX * 0.8 || Math.abs(f) > RENDERED.padY * 0.8 || scale > 1.8 || scale < 0.55) {
+      if (!renderTimer && performance.now() - lastRender > 250) renderTimer = setTimeout(() => { renderTimer = null; renderShadows(); }, 0);
+    }
   }
   if (map.isRotating()) updateCompass();
+}
+
+/* ======================================================================
+ * Quality modes
+ * ==================================================================== */
+function setQuality(q) {
+  if (q === state.quality) return;
+  state.quality = q;
+  store.save({ quality: q });
+  applyQuality();
+  toast(q === 'simple' ? 'Simple mode: shadows around your spot only. Fastest.' : 'Advanced mode: shadows across the whole map.');
+}
+function applyQuality() {
+  const q = Q();
+  document.body.classList.toggle('mode-simple', state.quality === 'simple');
+  document.querySelectorAll('[data-q]').forEach((b) => b.classList.toggle('on', b.dataset.q === state.quality));
+  try { map.setPixelRatio(q.mapRatio); } catch { /* older MapLibre */ }
+  if (!q.allow3D && state.is3D) toggle3D();
+  $('btn3d').hidden = !q.allow3D;
+  lastSky = '';
+  SH.key = '';
+  updateNearDraw();
+  if (state.quality === 'advanced') Canopy.ensureView();
+  updateSky();
+  scheduleRender();
+}
+// casters drawn in Simple mode: everything within the radius of the spot
+function updateNearDraw() {
+  if (!state.spot) { state.nearDraw = []; return; }
+  const px = mercX(state.spot.lng), py = mercY(state.spot.lat), r = (CFG.simpleRadius + 20) / mPerUnit(state.spot.lat);
+  const inR = (B) => B.bbox[2] > px - r && B.bbox[0] < px + r && B.bbox[3] > py - r && B.bbox[1] < py + r;
+  state.nearDraw = state.casters.filter((B) => inR(B) && !woodCovered(B)).concat(Canopy.casters.filter(inR));
 }
 
 /* ======================================================================
@@ -593,12 +816,12 @@ async function loadClouds(force = false) {
     const d = await res.json();
     WX.data = d.hourly;
     WX.at = [p.lng, p.lat];
-    WX.fetched = Date.now();
     WX.failed = false;
   } catch {
     WX.failed = true;
   } finally {
     WX.loading = false;
+    WX.fetched = Date.now();
   }
   computeProfile();
   renderSpotInfo();
@@ -663,10 +886,10 @@ function rayBlocked(px, py, ux, uy, B, tLo, tHi) {
 
 function candidatesFor(lng, lat, radiusM = CFG.candRadius) {
   const px = mercX(lng), py = mercY(lat), rad = radiusM / mPerUnit(lat);
-  return state.casters.filter((B) => B.bbox[2] > px - rad && B.bbox[0] < px + rad && B.bbox[3] > py - rad && B.bbox[1] < py + rad);
+  return state.casters.filter((B) => B.bbox[2] > px - rad && B.bbox[0] < px + rad && B.bbox[3] > py - rad && B.bbox[1] < py + rad && !woodCovered(B));
 }
 
-// returns the caster that shades the point, or null
+// returns what shades the point ({kind}) or null
 function casterShading(lng, lat, sun, cands) {
   const px = mercX(lng), py = mercY(lat);
   const k = 1 / mPerUnit(lat), cot = 1 / Math.tan(Math.max(sun.alt, CFG.minAlt));
@@ -678,6 +901,7 @@ function casterShading(lng, lat, sun, cands) {
     if (dx * dx + dy * dy > tHi * tHi) continue;
     if (rayBlocked(px, py, ux, uy, B, B.minH * cot * k, tHi)) return B;
   }
+  if (canopyBlocks(px, py, lat, sun)) return { kind: 'canopy' };
   return null;
 }
 
@@ -709,7 +933,6 @@ function computeProfile() {
   const t0 = dayStartMs();
   for (let i = 0; i < steps; i++) alt[i] = Sun.position(t0 + i * CFG.stepMin * 60000, ref.lat, ref.lng).alt;
   state.dayAlt = alt;
-  // hourly sunshine for the timeline's cloud row
   let any = false;
   const clear = new Float32Array(24).fill(-1), cover = new Float32Array(24).fill(-1);
   for (let hr = 0; hr < 24; hr++) {
@@ -718,6 +941,7 @@ function computeProfile() {
   }
   state.dayClear = any ? clear : null;
   state.dayCover = any ? cover : null;
+  updateNearDraw();
   if (!state.spot) { state.profile = null; state.spotCands = []; drawProfile(); return; }
   state.spotCands = candidatesFor(state.spot.lng, state.spot.lat);
   const wasIndoor = state.indoor;
@@ -744,7 +968,7 @@ function profileStats(p, stepMin) {
     if (isShadeV(v)) { if (s < 0) { s = i; cloudy = 0; } if (v === CLOUD) cloudy++; }
     else if (s >= 0) { raw.push({ from: s * stepMin, to: i * stepMin, cloudy }); s = -1; }
   }
-  // merge windows split by brief (≤10 min) slivers of sun between buildings
+  // merge windows split by brief (≤10 min) slivers of sun
   const windows = [];
   for (const w of raw) {
     const last = windows[windows.length - 1];
@@ -805,7 +1029,6 @@ function drawProfile() {
   pctx.clearRect(0, 0, w, h);
   const a = state.dayAlt, steps = a ? a.length : 288, sw = w / steps;
 
-  // sky backdrop: deep night → twilight → day
   if (a) {
     for (let i = 0; i < steps; i++) {
       const alt = a[i] / DEG;
@@ -821,18 +1044,16 @@ function drawProfile() {
   const cloudY = 3, cloudH = Math.round(h * 0.22);
   const stripY = cloudY + cloudH + 3, stripH = Math.round(h * 0.5);
 
-  // hourly cloud row
   if (state.dayClear && state.layers.clouds) {
     const cw = w / 24;
     for (let hr = 0; hr < 24; hr++) {
       const cov = state.dayCover[hr];
-      if (cov < 0 || cov < 8) continue;
+      if (cov < 8) continue;
       pctx.fillStyle = `rgba(225,232,248,${(0.18 + 0.72 * cov / 100).toFixed(2)})`;
       roundRect(pctx, hr * cw + 1, cloudY, cw - 2, cloudH, 3); pctx.fill();
     }
   }
 
-  // spot sun/shade strip
   const runs = (arr, stepW, colorOf) => {
     let s = 0;
     for (let i = 1; i <= arr.length; i++) {
@@ -846,7 +1067,6 @@ function drawProfile() {
   else if (state.profile) runs(state.profile, w / state.profile.length, (v) => PROFILE_COLOR[v] || null);
   else if (a) runs(a, sw, (v) => (v > 0 ? 'rgba(244,167,48,.5)' : null));
 
-  // stars in the night part so night reads instantly
   if (a) {
     pctx.fillStyle = 'rgba(255,255,255,.55)';
     for (let i = 0; i < steps; i += 6) {
@@ -858,7 +1078,6 @@ function drawProfile() {
     }
   }
 
-  // labels
   pctx.font = '700 9px Inter, system-ui, sans-serif';
   pctx.textBaseline = 'middle';
   const tag = (txt, y, hh) => {
@@ -871,7 +1090,6 @@ function drawProfile() {
   tag(state.indoor ? 'INDOORS' : state.profile ? 'SPOT' : 'DAYLIGHT', stripY, stripH);
   if (state.dayClear && state.layers.clouds) tag('CLOUDS', cloudY, cloudH);
 
-  // sunrise / sunset marks
   const st = sunTimes();
   pctx.strokeStyle = 'rgba(255,255,255,.4)';
   pctx.setLineDash([2, 3]);
@@ -894,7 +1112,6 @@ function updateThumb() {
   if (nm != null) $('nowMark').style.transform = `translateX(${(nm / 1440) * w - 5}px)`;
 }
 
-// Scrubbing
 let dragging = false;
 function scrubTo(clientX) {
   const r = scrubber.getBoundingClientRect();
@@ -966,8 +1183,7 @@ function updateSky() {
   const night = sun.alt <= 0;
   const nightF = night ? Math.min(1, 0.45 + (-sun.alt / (6 * DEG)) * 0.55) : 0;
   const c = state.layers.clouds && !night ? cloudAt(timeMs()) : null;
-  const cloudF = c ? Math.max(0, Math.min(1, (1 - c.clear) * 0.9 + (c.cover / 100) * 0.1)) : 0;
-  // overcast light is diffuse: building shadows fade under heavy cloud
+  const cloudF = c && Q().overlays ? Math.max(0, Math.min(1, (1 - c.clear) * 0.9 + (c.cover / 100) * 0.1)) : 0;
   const shadowOp = state.shadowOpacity * (c ? 0.3 + 0.7 * c.clear : 1);
   const sky = `${nightF.toFixed(2)}|${cloudF.toFixed(2)}|${shadowOp.toFixed(2)}`;
   if (sky !== lastSky && nightSky) {
@@ -990,7 +1206,7 @@ function updateSky() {
     document.body.classList.toggle('is-night', night);
     lastNight = night;
   }
-  $('nightPill').hidden = !night || !!state.mode;
+  $('nightPill').hidden = !night;
 }
 $('toSunrise').addEventListener('click', () => {
   setPlaying(false);
@@ -1055,7 +1271,7 @@ function setSpot(spot, { fly = true, jump = false, geocode } = {}) {
     });
   } else spotMarker.setLngLat([spot.lng, spot.lat]);
   if (jump) map.jumpTo({ center: [spot.lng, spot.lat], zoom: Math.max(map.getZoom(), 16.5) });
-  else if (fly) map.easeTo({ center: [spot.lng, spot.lat], zoom: Math.max(map.getZoom(), 16.5), duration: 900 });
+  else if (fly) map.easeTo({ center: [spot.lng, spot.lat], zoom: Math.max(map.getZoom(), 16.5), duration: 700 });
 
   writeHash();
   store.save({ last: { lng: spot.lng, lat: spot.lat, name: state.spot.name, sub: state.spot.sub } });
@@ -1063,6 +1279,7 @@ function setSpot(spot, { fly = true, jump = false, geocode } = {}) {
   renderSpotInfo();
   updateTime();
   loadClouds();
+  Canopy.ensureSpot();
   const doGeo = geocode ?? !spot.name;
   if (doGeo) reverseGeocode(spot.lng, spot.lat, seq, !!spot.name);
   if (window.innerWidth <= 820) $('panel').classList.remove('open');
@@ -1109,7 +1326,7 @@ function renderSpotInfo() {
   renderStatus();
 }
 
-const CASTER_LABEL = { building: 'from a building', 'my-building': 'from a building you added', wood: 'under tree cover', 'my-tree': 'under a tree you added' };
+const CASTER_LABEL = { building: 'from a building', wood: 'under tree cover', canopy: 'under the trees' };
 function renderStatus() {
   const el = $('status');
   const s = state.spot;
@@ -1139,7 +1356,7 @@ function renderStatus() {
     return;
   }
   let title, why = '', icon, cls;
-  if (r.v === SHADE) { cls = 'shade'; icon = '#i-umbrella'; title = 'In the shade'; why = CASTER_LABEL[r.by.kind]; }
+  if (r.v === SHADE) { cls = 'shade'; icon = r.by.kind === 'building' ? '#i-umbrella' : '#i-tree'; title = 'In the shade'; why = CASTER_LABEL[r.by.kind]; }
   else if (r.v === CLOUD) { cls = 'cloud'; icon = '#i-cloud'; title = 'Shaded by clouds'; why = `${r.cloud.cover}% cloud cover`; }
   else if (r.v === PARTLY) { cls = 'partly'; icon = '#i-cloud-sun'; title = 'Sun through clouds'; why = `${r.cloud.cover}% clouds`; }
   else { cls = 'sun'; icon = '#i-sun'; title = 'In direct sun'; }
@@ -1185,7 +1402,7 @@ function locate({ quiet = false } = {}) {
       toast('Centered on your location. Tap any court or playground nearby.');
     },
     () => {
-      toast(state.spot ? 'Location is off. Search your city or tap the map.' : 'Location is off. Showing New York. Search your city.');
+      toast(state.spot ? 'Location is off. Search your city or tap the map.' : 'Location is off. Showing Frisco, TX.');
       fallbackSpot();
     },
     { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
@@ -1283,7 +1500,7 @@ $('nearbyChips').addEventListener('click', (e) => {
   renderNearby();
 });
 
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
 async function overpass(q) {
   let lastErr;
   for (const url of OVERPASS) {
@@ -1369,107 +1586,13 @@ function renderNearby() {
   }
 }
 
-/* ======================================================================
- * Custom obstacles (buildings / trees the map is missing)
- * ==================================================================== */
-function obstacleRing(o) {
-  if (o.kind === 'building') return o.coords;
-  const pts = [], n = 18, kLat = 1 / 111320, kLng = kLat / Math.cos(o.center[1] * DEG);
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2;
-    pts.push([o.center[0] + Math.cos(a) * o.r * kLng, o.center[1] + Math.sin(a) * o.r * kLat]);
-  }
-  return pts;
-}
-function syncObstacleSource() {
-  map.getSource('sc-obstacles')?.setData({
-    type: 'FeatureCollection',
-    features: state.obstacles.map((o) => { const ring = obstacleRing(o); return { type: 'Feature', properties: { id: o.id, kind: o.kind }, geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] } }; }),
-  });
-  const ul = $('obstacleList'); ul.innerHTML = '';
-  state.obstacles.forEach((o, i) => {
-    const li = document.createElement('li');
-    li.innerHTML = `<svg><use href="#i-${o.kind}"/></svg><span>${o.kind === 'tree' ? 'Tree' : 'Building'} ${i + 1}</span><span class="ob-h">${o.h} m</span><button aria-label="Remove"><svg><use href="#i-trash"/></svg></button>`;
-    li.querySelector('button').addEventListener('click', () => removeObstacle(o.id));
-    ul.appendChild(li);
-  });
-  store.save({ obstacles: state.obstacles });
-}
-function obstaclesChanged() { syncObstacleSource(); refreshCasters(); }
-function removeObstacle(id) { state.obstacles = state.obstacles.filter((o) => o.id !== id); obstaclesChanged(); }
-
-function setMode(mode) {
-  if (state.mode === mode) mode = null;
-  state.mode = mode; state.draft = [];
-  document.body.classList.toggle('drawing', !!mode);
-  document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
-  $('banner').hidden = !mode;
-  $('nightPill').hidden = !!mode || !lastNight;
-  if (mode) {
-    map.doubleClickZoom.disable();
-    $('bannerRadiusWrap').hidden = mode !== 'tree';
-    $('bannerDone').hidden = mode !== 'building';
-    $('bannerHeight').value = mode === 'tree' ? 10 : 12;
-    $('bannerTxt').textContent = mode === 'tree' ? 'Click to place a tree' : 'Click to add corners, then double-click to finish';
-    if (window.innerWidth <= 820) $('panel').classList.remove('open');
-  } else {
-    map.doubleClickZoom.enable();
-  }
-  updateDraft();
-}
-document.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
-$('bannerCancel').addEventListener('click', () => setMode(null));
-$('bannerDone').addEventListener('click', finishDraw);
-
-function updateDraft() {
-  const f = [];
-  const d = state.draft;
-  d.forEach((p) => f.push({ type: 'Feature', geometry: { type: 'Point', coordinates: p } }));
-  if (d.length >= 2) f.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: d.length >= 3 ? [...d, d[0]] : d } });
-  if (d.length >= 3) f.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...d, d[0]]] } });
-  map.getSource('sc-draft')?.setData({ type: 'FeatureCollection', features: f });
-}
-function finishDraw() {
-  if (state.mode !== 'building') return;
-  const pts = state.draft.filter((p, i, a) => i === 0 || haversine(p, a[i - 1]) > 0.5);
-  if (pts.length < 3) { toast('Add at least 3 corners'); return; }
-  const h = clampNum($('bannerHeight').value, 1, 400, 12);
-  state.obstacles.push({ id: Date.now().toString(36), kind: 'building', coords: pts, h });
-  setMode(null);
-  obstaclesChanged();
-  toast(`Added a ${h} m building`);
-}
-const clampNum = (v, lo, hi, def) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n * 10) / 10)) : def; };
-
 function onMapClick(e) {
-  if (state.mode === 'building') { state.draft.push([e.lngLat.lng, e.lngLat.lat]); updateDraft(); return; }
-  if (state.mode === 'tree') {
-    const h = clampNum($('bannerHeight').value, 1, 80, 10), r = clampNum($('bannerRadius').value, 0.5, 30, 5);
-    state.obstacles.push({ id: Date.now().toString(36), kind: 'tree', center: [e.lngLat.lng, e.lngLat.lat], r, h });
-    obstaclesChanged();
-    toast(`Tree added (${h} m tall). Click to add another, or Cancel.`);
-    return;
-  }
   const nb = map.queryRenderedFeatures(e.point, { layers: ['sc-nearby'] })[0];
   if (nb) {
     const o = state.nearby[nb.properties.i];
     if (o) { setSpot({ lng: o.lng, lat: o.lat, name: o.name || o.label, sub: o.name ? o.label : '' }, { geocode: false }); return; }
   }
-  const ob = map.queryRenderedFeatures(e.point, { layers: ['sc-ob-fill'] })[0];
-  if (ob) { obstaclePopup(ob.properties.id, e.lngLat); return; }
   setSpot({ lng: e.lngLat.lng, lat: e.lngLat.lat }, { fly: false });
-}
-
-function obstaclePopup(id, lngLat) {
-  const o = state.obstacles.find((x) => x.id === id); if (!o) return;
-  const el = document.createElement('div');
-  el.className = 'ob-pop';
-  el.innerHTML = `<b>${o.kind === 'tree' ? 'Tree' : 'Building'}</b>
-    <label>Height <input type="number" min="1" max="400" value="${o.h}"> m</label>
-    <div class="row"><button class="btn-gold">Save</button><button class="btn-ghost">Delete</button></div>`;
-  const pop = new maplibregl.Popup({ closeButton: true, offset: 8 }).setLngLat(lngLat).setDOMContent(el).addTo(map);
-  el.querySelector('.btn-gold').addEventListener('click', () => { o.h = clampNum(el.querySelector('input').value, 1, 400, o.h); pop.remove(); obstaclesChanged(); });
-  el.querySelector('.btn-ghost').addEventListener('click', () => { pop.remove(); removeObstacle(id); });
 }
 
 /* ======================================================================
@@ -1487,6 +1610,7 @@ $('dateInput').addEventListener('change', (e) => {
 });
 document.querySelector('.date-lbl').addEventListener('click', (e) => { try { e.currentTarget.querySelector('input').showPicker(); } catch { /* not supported */ } });
 
+document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => setQuality(b.dataset.q)));
 $('layersBtn').addEventListener('click', (e) => { e.stopPropagation(); $('layersPop').hidden = !$('layersPop').hidden; });
 document.addEventListener('click', (e) => { if (!$('layersPop').hidden && !e.target.closest('.rail')) $('layersPop').hidden = true; });
 $('basemapSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setBasemap(b.dataset.b); });
@@ -1495,33 +1619,34 @@ function setBasemap(kind) {
   document.querySelectorAll('#basemapSeg button').forEach((x) => x.classList.toggle('on', x.dataset.b === kind));
   if (!map.getLayer('sc-sat')) return;
   map.setLayoutProperty('sc-sat', 'visibility', kind === 'satellite' ? 'visible' : 'none');
-  map.setLayoutProperty('sc-buildings', 'visibility', kind === 'satellite' ? 'none' : 'visible');
+  if (buildingLayerId && map.getLayer(buildingLayerId)) map.setLayoutProperty(buildingLayerId, 'visibility', kind === 'satellite' ? 'none' : 'visible');
   store.save({ basemap: kind });
 }
-// shade-source toggles
 document.querySelectorAll('[data-layer]').forEach((cb) => {
   cb.checked = state.layers[cb.dataset.layer];
   cb.addEventListener('change', () => {
     state.layers[cb.dataset.layer] = cb.checked;
     store.save({ layers: state.layers });
-    SH.key = '';
+    if (cb.dataset.layer === 'trees' && map.getLayer('sc-canopy')) map.setLayoutProperty('sc-canopy', 'visibility', cb.checked ? 'visible' : 'none');
+    SH.key = ''; lastSky = '';
     computeProfile(); renderSpotInfo(); scoreNearby(); updateTime();
   });
 });
 $('opacityRange').addEventListener('input', (e) => { state.shadowOpacity = e.target.value / 100; lastSky = ''; updateSky(); store.save({ opacity: state.shadowOpacity }); });
-$('btn3d').addEventListener('click', () => {
+function toggle3D() {
   state.is3D = !state.is3D;
   $('btn3d').classList.toggle('on', state.is3D);
   map.setLayoutProperty('sc-3d', 'visibility', state.is3D ? 'visible' : 'none');
   map.easeTo({ pitch: state.is3D ? 55 : 0, duration: 800 });
-});
+}
+$('btn3d').addEventListener('click', toggle3D);
 $('locateBtn').addEventListener('click', () => locate());
 $('helpBtn').addEventListener('click', () => { $('helpModal').hidden = false; });
 $('helpClose').addEventListener('click', closeHelp);
 $('helpGo').addEventListener('click', closeHelp);
 $('helpModal').addEventListener('click', (e) => { if (e.target === $('helpModal')) closeHelp(); });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if (!$('helpModal').hidden) closeHelp(); else if (state.mode) setMode(null); }
+  if (e.key === 'Escape' && !$('helpModal').hidden) closeHelp();
   if (e.key === ' ' && document.activeElement === document.body) { e.preventDefault(); setPlaying(!state.playing); }
 });
 let firstVisitLocate = false;
@@ -1562,14 +1687,16 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 /* ======================================================================
  * Boot
  * ==================================================================== */
-(function boot() {
-  state.obstacles = Array.isArray(saved.obstacles) ? saved.obstacles : [];
+(async function boot() {
   if (saved.opacity) { state.shadowOpacity = saved.opacity; $('opacityRange').value = Math.round(saved.opacity * 100); }
+  document.body.classList.toggle('mode-simple', state.quality === 'simple');
+  document.querySelectorAll('[data-q]').forEach((b) => b.classList.toggle('on', b.dataset.q === state.quality));
   setNow();
   sizeProfile();
   computeProfile();
   updateTime();
   new ResizeObserver(() => sizeProfile()).observe(scrubber);
+  const canopyReady = Canopy.init();
 
   const skipHelp = saved.seenHelp || /[?&]nohelp/.test(location.search);
   if (hashSpot) {
@@ -1583,6 +1710,10 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
     locate({ quiet: true });                                     // returning: center on the viewer
   }
 
+  await canopyReady;
+  Canopy.addMapLayer();   // no-op until the map is ready; the map's load handler adds it otherwise
+  Canopy.ensureSpot();
+
   // Live clock: check every second, update the UI only when the minute rolls over
   let lastMinute = -1;
   setInterval(() => {
@@ -1594,7 +1725,7 @@ const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
       else if (minute !== lastMinute) updateTime();
       lastMinute = minute;
     }
-    if (Date.now() - WX.fetched > 30 * 60000 && !WX.loading && WX.at) loadClouds(true); // refresh clouds
+    if (Date.now() - WX.fetched > 30 * 60000 && !WX.loading && state.spot) loadClouds(true);
   }, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && state.live) goLive(); });
 })();
