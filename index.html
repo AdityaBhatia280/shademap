@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ShadeClock · Project Lumin</title>
+  <meta name="description" content="ShadeClock by Project Lumin shows when a tennis court, playground, or patio will fall into shade. Pick a spot, scrub the timeline, and watch real building shadows move.">
+  <meta name="theme-color" content="#16326d">
+  <link rel="icon" type="image/png" href="assets/lumin-icon.png">
+  <link rel="apple-touch-icon" href="assets/lumin-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&display=swap" rel="stylesheet">
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
+  <link href="styles.css" rel="stylesheet">
+</head>
+<body>
+  <!-- SVG icon sprite -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M3 13l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 24 24"><path d="M12 2.8l8 4.4v9.6l-8 4.4-8-4.4V7.2z M4 7.2l8 4.4 8-4.4 M12 11.6v9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-building" viewBox="0 0 24 24"><path d="M5 21V5.5L13 3v18M13 8.5l6 2V21M3 21h18M8 8h2M8 11.5h2M8 15h2M15.5 13h1.5M15.5 16.5h1.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-tree" viewBox="0 0 24 24"><path d="M12 22v-6M12 16c-4.4 0-7-2.6-7-6 0-3.6 3.2-7 7-7s7 3.4 7 7c0 3.4-2.6 6-7 6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.6 9.3a2.5 2.5 0 014.8.9c0 1.7-2.4 2.2-2.4 3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="17.2" r="1.1" fill="currentColor"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-umbrella" viewBox="0 0 24 24"><path d="M2.5 12a9.5 9.5 0 0119 0c-1.4-1.3-3-1.3-4.7 0-1.5-1.3-3.3-1.3-4.8 0-1.5-1.3-3.3-1.3-4.8 0-1.6-1.3-3.3-1.3-4.7 0z" fill="currentColor"/><path d="M12 12v7a2 2 0 01-4 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z" fill="currentColor"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="10" r="2.6" fill="currentColor"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <div id="map" aria-label="Shade map"></div>
+
+  <!-- Left column: brand + spot panel -->
+  <aside class="left-col">
+    <header class="brand-card">
+      <div class="brand-row">
+        <a class="brand" href="./" aria-label="Project Lumin — ShadeClock home">
+          <img class="brand-lockup" src="assets/lumin-lockup.png" alt="Project Lumin">
+          <img class="brand-icon" src="assets/lumin-icon.png" alt="Project Lumin">
+        </a>
+        <div class="product">
+          <span class="product-name">ShadeClock</span>
+          <span class="product-live"><span class="live-dot"></span>Live sun &amp; UV</span>
+        </div>
+      </div>
+      <form class="search" id="searchForm" autocomplete="off" role="search">
+        <svg class="search-ic"><use href="#i-search"/></svg>
+        <input id="searchInput" type="search" placeholder="Search a park, court, school or address" aria-label="Search places">
+        <ul class="search-results" id="searchResults" hidden></ul>
+      </form>
+    </header>
+
+    <section class="panel" id="panel">
+      <button class="panel-grip" id="panelGrip" aria-label="Expand spot details"><span></span></button>
+
+      <div class="spot-head">
+        <div class="eyebrow">Selected spot</div>
+        <h1 id="spotName">Pick a spot on the map</h1>
+        <div class="spot-sub" id="spotSub">Tap any court, playground or patio</div>
+      </div>
+
+      <div class="status" id="status" data-state="none">
+        <div class="status-ic"><svg><use href="#i-sun"/></svg></div>
+        <div class="status-txt">
+          <div class="status-title" id="statusTitle">—</div>
+          <div class="status-detail" id="statusDetail">Shade forecast appears here</div>
+        </div>
+      </div>
+
+      <div class="panel-scroll">
+        <div class="stats">
+          <div class="stat"><span class="stat-v" id="statShade">—</span><span class="stat-k">Shade today</span></div>
+          <div class="stat"><span class="stat-v" id="statSun">—</span><span class="stat-k">Direct sun</span></div>
+          <div class="stat"><span class="stat-v" id="statPct">—</span><span class="stat-k">Daylight shaded</span></div>
+        </div>
+
+        <div class="block">
+          <h3>Best shade windows</h3>
+          <ul class="windows" id="windows"><li class="empty">Pick a spot to see when it's shaded.</li></ul>
+        </div>
+
+        <div class="block">
+          <h3>Live conditions</h3>
+          <div class="wx" id="wx">
+            <div class="wx-uv" id="wxUv"><span class="wx-uv-v">–</span><span class="wx-uv-k">UV</span></div>
+            <div class="wx-grid">
+              <div><span class="wx-k">Temp</span><span class="wx-v" id="wxTemp">–</span></div>
+              <div><span class="wx-k">Sky</span><span class="wx-v" id="wxSky">–</span></div>
+              <div><span class="wx-k">Sunrise</span><span class="wx-v" id="wxRise">–</span></div>
+              <div><span class="wx-k">Sunset</span><span class="wx-v" id="wxSet">–</span></div>
+            </div>
+          </div>
+          <p class="tip" id="tip"><svg><use href="#i-umbrella"/></svg><span>Loading live UV…</span></p>
+        </div>
+
+        <div class="block">
+          <div class="block-head">
+            <h3>Nearby courts, playgrounds &amp; patios</h3>
+            <button class="btn-ghost" id="nearbyBtn">Search this area</button>
+          </div>
+          <div class="chips" id="nearbyChips">
+            <button class="chip on" data-f="all">All</button>
+            <button class="chip" data-f="tennis">Tennis</button>
+            <button class="chip" data-f="court">Courts &amp; fields</button>
+            <button class="chip" data-f="playground">Playgrounds</button>
+            <button class="chip" data-f="patio">Patios</button>
+          </div>
+          <ul class="nearby" id="nearbyList"><li class="empty">Search the area to find places, with today's shade score for each.</li></ul>
+        </div>
+
+        <div class="block">
+          <div class="block-head">
+            <h3>Add what the map is missing</h3>
+          </div>
+          <p class="muted small">Missing a building, wall, or tree? Draw it and set its height. It will cast a shadow too.</p>
+          <div class="add-row">
+            <button class="btn" data-mode="building"><svg><use href="#i-building"/></svg>Add building</button>
+            <button class="btn" data-mode="tree"><svg><use href="#i-tree"/></svg>Add tree</button>
+          </div>
+          <ul class="obstacles" id="obstacleList"></ul>
+        </div>
+
+        <footer class="panel-foot">
+          <img src="assets/lumin-icon.png" alt="">
+          <p><strong>Project Lumin</strong>: making sun safety a lifelong habit for youth. Shade is your first line of defense. Pair it with SPF 30+, a hat and water.</p>
+        </footer>
+      </div>
+    </section>
+  </aside>
+
+  <!-- Right tool rail -->
+  <nav class="rail" aria-label="Map tools">
+    <button class="rail-btn" id="layersBtn" title="Map style" aria-label="Map style"><svg><use href="#i-layers"/></svg></button>
+    <button class="rail-btn" id="btn3d" title="3D buildings" aria-label="Toggle 3D buildings"><svg><use href="#i-cube"/></svg></button>
+    <button class="rail-btn" id="locateBtn" title="Use my location" aria-label="Use my location"><svg><use href="#i-locate"/></svg></button>
+    <span class="rail-sep"></span>
+    <button class="rail-btn" data-mode="building" title="Add a building" aria-label="Add a building"><svg><use href="#i-building"/></svg></button>
+    <button class="rail-btn" data-mode="tree" title="Add a tree" aria-label="Add a tree"><svg><use href="#i-tree"/></svg></button>
+    <span class="rail-sep"></span>
+    <button class="rail-btn" id="helpBtn" title="How it works" aria-label="How it works"><svg><use href="#i-help"/></svg></button>
+
+    <div class="pop" id="layersPop" hidden>
+      <div class="pop-title">Base map</div>
+      <div class="seg" id="basemapSeg">
+        <button data-b="map" class="on">Map</button>
+        <button data-b="satellite">Satellite</button>
+      </div>
+      <div class="pop-title">Shadow strength</div>
+      <input type="range" id="opacityRange" min="15" max="75" value="40" aria-label="Shadow strength">
+      <div class="legend">
+        <span><i class="lg-shade"></i>Shade</span>
+        <span><i class="lg-sun"></i>Sun</span>
+        <span><i class="lg-night"></i>Night</span>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Drawing banner -->
+  <div class="banner" id="banner" hidden>
+    <div class="banner-txt" id="bannerTxt">Click to add corners</div>
+    <label class="banner-h">Height <input id="bannerHeight" type="number" min="1" max="400" value="12"> m</label>
+    <label class="banner-h" id="bannerRadiusWrap">Canopy <input id="bannerRadius" type="number" min="1" max="30" value="5"> m</label>
+    <button class="btn-gold" id="bannerDone">Finish</button>
+    <button class="btn-ghost" id="bannerCancel">Cancel</button>
+  </div>
+
+  <!-- Bottom timeline dock -->
+  <div class="dock" id="dock">
+    <div class="dock-left">
+      <button class="play" id="playBtn" aria-label="Play shadow animation"><svg><use href="#i-play"/></svg></button>
+      <div class="clock">
+        <div class="clock-time" id="clockTime">--:--</div>
+        <div class="clock-date">
+          <button class="mini" id="prevDay" aria-label="Previous day"><svg><use href="#i-chev-l"/></svg></button>
+          <label class="date-lbl">
+            <span id="clockDate">Today</span>
+            <input type="date" id="dateInput" aria-label="Choose date">
+          </label>
+          <button class="mini" id="nextDay" aria-label="Next day"><svg><use href="#i-chev-r"/></svg></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="scrub-wrap">
+      <div class="scrubber" id="scrubber" role="slider" tabindex="0" aria-label="Time of day" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="0">
+        <canvas id="profile"></canvas>
+        <div class="now-mark" id="nowMark" title="Now"></div>
+        <div class="thumb" id="thumb"><span class="thumb-knob"></span></div>
+      </div>
+      <div class="ticks" id="ticks"></div>
+    </div>
+
+    <div class="dock-right">
+      <div class="compass" id="compass" title="Sun direction">
+        <svg viewBox="-30 -30 60 60" id="compassSvg">
+          <g id="compassRot">
+            <circle r="26" class="c-ring"/>
+            <text y="-17.5" class="c-n">N</text>
+            <line id="cShadow" x1="0" y1="0" x2="0" y2="14" class="c-shadow"/>
+            <circle id="cSun" cx="0" cy="-20" r="4.6" class="c-sun"/>
+          </g>
+          <circle r="2.4" class="c-dot"/>
+        </svg>
+        <div class="compass-txt" id="compassTxt">–</div>
+      </div>
+      <div class="dock-btns">
+        <button class="pill" id="nowBtn">Now</button>
+        <button class="pill ghost" id="speedBtn" title="Playback speed">1×</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Help modal -->
+  <div class="modal" id="helpModal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <button class="modal-x" id="helpClose" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+      <img class="modal-logo" src="assets/lumin-lockup.png" alt="Project Lumin">
+      <h2 id="helpTitle">ShadeClock</h2>
+      <p class="modal-lede">See when a tennis court, playground, or patio will fall into shade, so you can plan games, practices, and recess around the strongest sun.</p>
+      <ol class="steps">
+        <li><b>Pick a spot.</b> Tap the map, search a place, or choose from nearby courts and playgrounds.</li>
+        <li><b>Check the buildings.</b> Shadows come from real building heights in OpenStreetMap. Add any missing building or tree and set its height.</li>
+        <li><b>Drag the timeline.</b> Watch the shadows move through the day. The gold and blue strip shows exactly when your spot is in sun or shade.</li>
+      </ol>
+      <div class="modal-note">
+        <b>Live data:</b> the sun position is calculated for the exact place and time. UV index, temperature and cloud cover are live from Open-Meteo. Map and building data © OpenStreetMap contributors via OpenFreeMap.
+        <br><b>Heads up:</b> trees and awnings usually aren't in map data, and some building heights are estimates. Shade lowers UV but doesn't block it completely, so keep up the sunscreen.
+      </div>
+      <button class="btn-gold wide" id="helpGo">Start exploring</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
